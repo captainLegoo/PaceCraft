@@ -5,6 +5,128 @@ import { computeAthleteBaseline, type BaselineSnapshot } from "./baseline.ts";
 import { getAiConfig, callModel } from "../provider.ts";
 import { generateTwoWeekRollingPlan } from "./generator.ts";
 
+function getLocalDateStr(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/**
+ * 将已同步的真实跑步记录实时匹配并回写到 ai_coach_workouts（用于打开/刷新课表时即时更新当日及历史打卡状态）
+ */
+export function syncWorkoutsWithActivities(workouts: Array<typeof aiCoachWorkouts.$inferSelect>) {
+  if (workouts.length === 0) return;
+
+  const todayStr = getLocalDateStr();
+  const eligible = workouts.filter((w) => w.date <= todayStr);
+  if (eligible.length === 0) return;
+
+  let minDate = eligible[0].date;
+  for (const w of eligible) {
+    if (w.date < minDate) minDate = w.date;
+  }
+
+  const realActs = db
+    .select({
+      labelId: activities.labelId,
+      dateLabel: activities.dateLabel,
+      distanceKm: activities.distanceKm,
+      avgPaceSec: activities.avgPaceSec,
+      avgHr: activities.avgHr,
+      isDuplicate: activities.isDuplicate,
+    })
+    .from(activities)
+    .where(and(gte(activities.dateLabel, minDate), lte(activities.dateLabel, todayStr)))
+    .all()
+    .filter((a) => a.isDuplicate !== 1 && (a.distanceKm ?? 0) > 0);
+
+  const actsByDate = new Map<string, typeof realActs>();
+  for (const act of realActs) {
+    const list = actsByDate.get(act.dateLabel) ?? [];
+    list.push(act);
+    actsByDate.set(act.dateLabel, list);
+  }
+
+  const nowTs = Math.floor(Date.now() / 1000);
+
+  for (const w of eligible) {
+    const dayActs = actsByDate.get(w.date) ?? [];
+    if (dayActs.length > 0) {
+      let totalDist = 0;
+      let totalDurSec = 0;
+      let weightedHrSum = 0;
+      for (const act of dayActs) {
+        const d = act.distanceKm ?? 0;
+        totalDist += d;
+        if (act.avgPaceSec && d > 0) {
+          const dur = act.avgPaceSec * d;
+          totalDurSec += dur;
+          if (act.avgHr) weightedHrSum += act.avgHr * dur;
+        }
+      }
+
+      const actualLabelId =
+        dayActs.length === 1
+          ? dayActs[0].labelId
+          : JSON.stringify(
+              dayActs.map((a) => ({
+                labelId: a.labelId,
+                distanceKm: a.distanceKm,
+                avgPaceSec: a.avgPaceSec,
+                avgHr: a.avgHr,
+              }))
+            );
+      const actualDistanceKm = Math.round(totalDist * 100) / 100;
+      const actualAvgPaceSec =
+        totalDist > 0 && totalDurSec > 0 ? Math.round(totalDurSec / totalDist) : dayActs[0].avgPaceSec;
+      const actualAvgHr =
+        totalDurSec > 0 && weightedHrSum > 0 ? Math.round(weightedHrSum / totalDurSec) : dayActs[0].avgHr;
+      const status = "completed";
+      const complianceScore =
+        w.distanceKm > 0 ? Math.min(100, Math.max(10, Math.round((totalDist / w.distanceKm) * 100))) : 100;
+
+      const changed =
+        w.status !== status ||
+        w.actualLabelId !== actualLabelId ||
+        w.actualDistanceKm !== actualDistanceKm ||
+        w.actualAvgPaceSec !== actualAvgPaceSec ||
+        w.actualAvgHr !== actualAvgHr ||
+        w.complianceScore !== complianceScore;
+
+      if (changed) {
+        db.update(aiCoachWorkouts)
+          .set({
+            actualLabelId,
+            actualDistanceKm,
+            actualAvgPaceSec,
+            actualAvgHr,
+            complianceScore,
+            status,
+            updatedAt: nowTs,
+          })
+          .where(eq(aiCoachWorkouts.id, w.id))
+          .run();
+
+        w.actualLabelId = actualLabelId;
+        w.actualDistanceKm = actualDistanceKm;
+        w.actualAvgPaceSec = actualAvgPaceSec;
+        w.actualAvgHr = actualAvgHr;
+        w.complianceScore = complianceScore;
+        w.status = status;
+        w.updatedAt = nowTs;
+      }
+    } else if (w.date < todayStr && w.status === "pending" && w.workoutType !== "rest") {
+      db.update(aiCoachWorkouts)
+        .set({ status: "missed", updatedAt: nowTs })
+        .where(eq(aiCoachWorkouts.id, w.id))
+        .run();
+      w.status = "missed";
+      w.updatedAt = nowTs;
+    }
+  }
+}
+
 /**
  * 自动比对打卡并完成周度闭环复盘与自适应调整
  */
@@ -25,7 +147,7 @@ export async function executeWeeklyReview(planId: number, weekIndex: number) {
   const startDateStr = workouts[0].date;
   const endDateStr = workouts[workouts.length - 1].date;
 
-  // 2. 匹配真实的跑步记录 (activities 使用 dateLabel)
+  // 2. 匹配真实的跑步记录 (activities 使用 dateLabel，排除双表去重归档记录)
   const realActivities = db
     .select({
       labelId: activities.labelId,
@@ -34,10 +156,12 @@ export async function executeWeeklyReview(planId: number, weekIndex: number) {
       durationSec: activities.durationSec,
       avgPaceSec: activities.avgPaceSec,
       avgHr: activities.avgHr,
+      isDuplicate: activities.isDuplicate,
     })
     .from(activities)
     .where(and(gte(activities.dateLabel, startDateStr), lte(activities.dateLabel, endDateStr)))
-    .all();
+    .all()
+    .filter((a) => a.isDuplicate !== 1 && (a.distanceKm ?? 0) > 0);
 
   let plannedVolumeKm = 0;
   let actualVolumeKm = 0;

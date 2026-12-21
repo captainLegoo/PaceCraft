@@ -12,7 +12,7 @@ import {
 } from "./db/schema.ts";
 import { computeAthleteBaseline } from "./ai/coach/baseline.ts";
 import { generateTwoWeekRollingPlan } from "./ai/coach/generator.ts";
-import { executeWeeklyReview } from "./ai/coach/reviewer.ts";
+import { executeWeeklyReview, syncWorkoutsWithActivities } from "./ai/coach/reviewer.ts";
 import { SERVER_HOST, SERVER_PORT, WEB_ORIGIN } from "./config.ts";
 import { ageFromBirthday, buildSessions, hrZoneOptions, hrZones, loadSeries, monthlyVolume, paceHrScatter, sessionLaps, weeklyVolume } from "./analytics.ts";
 import {
@@ -1509,6 +1509,7 @@ app
       }
 
       const workouts = Array.from(workoutsMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+      syncWorkoutsWithActivities(workouts);
 
       const reviews = db
         .select()
