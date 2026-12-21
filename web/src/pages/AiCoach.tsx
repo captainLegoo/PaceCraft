@@ -194,10 +194,18 @@ export default function AiCoach({
   // 周复盘折叠与分页状态
   const [expandedReviewIds, setExpandedReviewIds] = useState<Set<number>>(new Set());
   const [showAllReviews, setShowAllReviews] = useState(false);
+  const latestReviewIdRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (reviews.length > 0) {
-      setExpandedReviewIds((prev) => (prev.size === 0 ? new Set([reviews[0].id]) : prev));
+    if (reviews.length === 0) {
+      latestReviewIdRef.current = null;
+      setExpandedReviewIds(new Set());
+      return;
+    }
+    const latestId = reviews[0].id;
+    if (latestReviewIdRef.current !== latestId) {
+      latestReviewIdRef.current = latestId;
+      setExpandedReviewIds(new Set([latestId]));
     }
   }, [reviews]);
 
