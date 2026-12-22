@@ -11,7 +11,7 @@ import {
   TERRAIN_LABEL,
 } from "../terrain.ts";
 import { altitudeAdjustPace, describeAltitude, getAltitude } from "../altitude.ts";
-import { describeWeatherForPrompt, evaluateHeatImpact, isIndoorSportType } from "../weather.ts";
+import { backfillMissingWeather, describeWeatherForPrompt, evaluateHeatImpact, isIndoorSportType } from "../weather.ts";
 
 export type AiConfig = {
   provider: "openai" | "anthropic";
@@ -467,7 +467,7 @@ export const SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉松�
 - **爬升 0 m 或爬升率极低是有意义的结论，不是缺数据**。田径场/操场跑全场爬升就是 0，
   此时直接按平路场分析，不要因为「爬升 0」就打折扣或说「地形数据不可信」。
 - 若标注了**海拔**，说明这次训练在高原：高原会让配速天然变慢约 2.5 s/km 每 1000m，这是生理性的，不是退步。跨海拔比较配速前必须先折算。
-- 若标注了**环境气象（气温/湿度/露点）**，湿热环境会显著抬高心率与排汗脱水负荷（导致同等心率配速变慢或后程心率漂移），跨天气比较配速时请参考给出的热修正等效配速，不要把湿热掉速误判为体能退步。
+- 若标注了**环境气象（气温/湿度/露点）**，湿热环境会显著抬高心率与排汗脱水负荷（导致同等心率配速变慢或后程心率漂移），跨天气比较配速时请参考给出的热修正等效配速，不要把湿热掉速误判为体能退步。**只要数据中给出了环境气象，就必须在报告里明确提及当时的气温与湿度条件及其影响（即便气候舒适，也要简短说明气候适宜、无明显热应激干扰）。**
 
 心率判读（重要）：
 - 用**五区间心率法**，按 HRR（储备心率）占比判定，不是 %HRmax，也不是均匀分段：
@@ -604,8 +604,14 @@ export async function analyzeActivity(
   const cfg = getAiConfig();
   if (!cfg) throw new AiError("尚未配置 AI 模型，请先在设置页填写");
 
-  const ctx = buildContext(labelId);
+  let ctx = buildContext(labelId);
   if (!ctx) throw new AiError(`找不到活动 ${labelId}`);
+
+  // 若室外活动尚未拉取天气，分析前自动静默补齐一次，确保 AI 能拿到真实温湿度
+  if (!isIndoorSportType(ctx.activity.sportType) && ctx.activity.tempC == null && ctx.activity.lat != null && ctx.activity.lon != null) {
+    await backfillMissingWeather({ labelIds: [labelId] }).catch(() => {});
+    ctx = buildContext(labelId) ?? ctx;
+  }
 
   const focusLine = focus ? `\n\n## 本次分析重点\n${focus}\n` : "";
   const report = await callModel(cfg, SYSTEM_PROMPT, buildUserPrompt(ctx) + focusLine);
@@ -677,7 +683,7 @@ export const SESSION_SYSTEM_PROMPT = `你是一位资深跑步教练，专精马
 - 只有在**高差**异常大（全程最高与最低海拔相差几十米以上）而爬升读数却很小时，
   才说明气压计噪声干扰，此时说明即可，不要把它当成有爬升的训练。
 - 若标注了**海拔**，按 2.5 s/km 每 1000m 做高原折算后再比较；不要把高原的慢配速说成状态下滑。
-- 若标注了**环境气象（气温/湿度/露点）**，湿热会显著抬高心率与后程漂移，评估状态与抗疲劳时须结合热修正等效配速。
+- 若标注了**环境气象（气温/湿度/露点）**，湿热会显著抬高心率与后程漂移，评估状态与抗疲劳时须结合热修正等效配速。**只要数据中给出了环境气象，就必须在报告中明确写出当时的气温与湿度条件及其对配速/心率的影响（即便气候舒适，也要简短注明气候适宜、无明显热应激干扰）。**
 
 心率判读（重要）：
 - 用**五区间心率法**，按 HRR 占比判定：
@@ -1027,8 +1033,17 @@ export async function analyzeSession(
   const cfg = getAiConfig();
   if (!cfg) throw new AiError("尚未配置 AI 模型，请先在设置页填写");
 
-  const ctx = buildSessionContext(sessionKey);
+  let ctx = buildSessionContext(sessionKey);
   if (!ctx) throw new AiError(`找不到训练次 ${sessionKey}`);
+
+  // 若本场室外活动尚未拉取天气，分析前自动静默补齐一次，确保 AI 一定能拿到温湿度
+  const missingWeatherIds = ctx.acts
+    .filter((a) => !isIndoorSportType(a.sportType) && a.tempC == null && a.lat != null && a.lon != null)
+    .map((a) => a.labelId);
+  if (missingWeatherIds.length > 0) {
+    await backfillMissingWeather({ labelIds: missingWeatherIds }).catch(() => {});
+    ctx = buildSessionContext(sessionKey) ?? ctx;
+  }
 
   const focusLine = focus ? `\n\n## 本次分析重点\n${focus}\n` : "";
   const report = await callModel(cfg, SESSION_SYSTEM_PROMPT, buildSessionUserPrompt(ctx) + focusLine);

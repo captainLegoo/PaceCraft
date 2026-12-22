@@ -2020,8 +2020,12 @@ app
         const unifiedLoad = d?.trainingLoad != null
           ? d.trainingLoad
           : computeUnifiedTrimp(a.durationSec ?? 0, a.avgHr);
+        const heatImpact = !isIndoorSportType(a.sportType)
+          ? evaluateHeatImpact(a.tempC, a.humidityPct, a.dewPointC, a.avgPaceSec)
+          : null;
         return {
           ...a,
+          heatImpact,
           detail: d ? { ...d, trainingLoad: unifiedLoad } : { trainingLoad: unifiedLoad },
         };
       }),

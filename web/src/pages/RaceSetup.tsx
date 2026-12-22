@@ -993,11 +993,21 @@ export default function RaceSetup({
     );
   }
 
+  const today = todayBeijing();
+  const upcomingRaces = allRaces
+    .filter((r) => r.date >= today)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const pastRaces = allRaces
+    .filter((r) => r.date < today)
+    .sort((a, b) => b.date.localeCompare(a.date));
+  const isViewingPast = detail.race.date < today;
+
   return (
+    <>
     <div className="card" style={{ marginBottom: 14 }}>
-      {/* 顶部赛事切换器与操作栏 */}
+      {/* 顶部赛事切换器与操作栏：左侧未来目标赛事下拉 + 右侧往期赛事下拉 + 添加赛事 */}
       <div className="race-selector-bar">
-        <div className="race-selector-left">
+        <div className="race-selector-left" style={{ flexWrap: "wrap", gap: 10 }}>
           <div className="race-selector-header">
             <span style={{ fontSize: 13, color: "var(--text-dim)", whiteSpace: "nowrap" }}>{isZh ? "目标赛事：" : "Target Race:"}</span>
             <button
@@ -1009,21 +1019,59 @@ export default function RaceSetup({
               {isZh ? "+ 添加赛事" : "+ Add Race"}
             </button>
           </div>
-          <select
-            className="race-selector-select"
-            value={detail.race.id}
-            onChange={(e) => void selectRace(Number(e.target.value))}
-            style={{ padding: "6px 12px", fontSize: 13 }}
-          >
-            {allRaces.map((r) => {
-              const isPast = r.date < todayBeijing();
-              return (
-                <option key={r.id} value={r.id}>
-                  {r.date} · {r.name} ({r.distanceKm}km){isPast ? (isZh ? " (往期)" : " (Past)") : ""}
+          {upcomingRaces.length > 0 ? (
+            <select
+              className="race-selector-select"
+              value={isViewingPast ? "" : detail.race.id}
+              onChange={(e) => {
+                const id = Number(e.target.value);
+                if (id) void selectRace(id);
+              }}
+              style={{ padding: "6px 12px", fontSize: 13 }}
+            >
+              {isViewingPast && (
+                <option value="" disabled>
+                  {isZh ? "— 选择未来目标赛事 —" : "— Select upcoming race —"}
                 </option>
-              );
-            })}
-          </select>
+              )}
+              {upcomingRaces.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.date} · {r.name} ({r.distanceKm}km)
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span style={{ fontSize: 13, color: "var(--text-dim)" }}>
+              {isZh ? "暂无未来目标赛事" : "No upcoming races"}
+            </span>
+          )}
+          {pastRaces.length > 0 && (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span style={{ fontSize: 13, color: "var(--text-dim)", whiteSpace: "nowrap" }}>
+                {isZh ? `往期赛事 (${pastRaces.length})：` : `Past (${pastRaces.length}):`}
+              </span>
+              <select
+                className="race-selector-select"
+                value={isViewingPast ? detail.race.id : ""}
+                onChange={(e) => {
+                  const id = Number(e.target.value);
+                  if (id) void selectRace(id);
+                }}
+                style={{ padding: "6px 12px", fontSize: 13, color: isViewingPast ? "var(--strong)" : "var(--text-dim)" }}
+              >
+                {!isViewingPast && (
+                  <option value="" disabled>
+                    {isZh ? "选择往期赛事回顾…" : "Review past race…"}
+                  </option>
+                )}
+                {pastRaces.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.date} · {r.name} ({r.distanceKm}km)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
         <button
           type="button"
@@ -1038,7 +1086,34 @@ export default function RaceSetup({
       {/* 当前选中的具体赛事标题与操作（仅保留修改与删除，轨迹导入统一在修改表单中操作） */}
       <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 12, padding: "12px 0 6px", borderTop: "1px solid var(--border)" }}>
         <div style={{ flex: 1, minWidth: 0 }}>
-          <h3 className="card-title" style={{ marginBottom: 2, wordBreak: "break-word" }}>{detail.race.name}</h3>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 2 }}>
+            <h3 className="card-title" style={{ margin: 0, wordBreak: "break-word" }}>{detail.race.name}</h3>
+            {isViewingPast && (
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  background: "var(--surface-2)",
+                  color: "var(--text-dim)",
+                  border: "1px solid var(--border)",
+                  fontWeight: 600,
+                }}
+              >
+                {isZh ? "往期赛事" : "Past Race"}
+              </span>
+            )}
+            {isViewingPast && upcomingRaces.length > 0 && (
+              <button
+                type="button"
+                className="pill"
+                onClick={() => void selectRace(upcomingRaces[0].id)}
+                style={{ cursor: "pointer", border: "none", fontSize: 11 }}
+              >
+                {isZh ? `回到最近目标：${upcomingRaces[0].name}` : `Back to ${upcomingRaces[0].name}`}
+              </button>
+            )}
+          </div>
           <p className="card-sub" style={{ margin: 0 }}>
             {detail.race.date} · {detail.race.distanceKm} km
             {detail.race.goalSec ? (isZh ? ` · 目标 ${fmtDurInput(detail.race.goalSec)}` : ` · Goal ${fmtDurInput(detail.race.goalSec)}`) : ""}
@@ -1180,6 +1255,7 @@ export default function RaceSetup({
         document.body
       )}
     </div>
+    </>
   );
 
 }

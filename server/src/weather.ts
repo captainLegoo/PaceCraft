@@ -294,9 +294,9 @@ async function fetchOpenMeteoRange(
     params.set("start_date", startDate);
     params.set("end_date", endDate);
   } else {
-    // forecast 接口覆盖最近 7 天 + 当天，涵盖刚跑完几分钟的活动
+    // forecast 接口覆盖最近 7 天 + 今明两天，避免跨 UTC 零点漏掉刚跑完的活动
     params.set("past_days", "7");
-    params.set("forecast_days", "1");
+    params.set("forecast_days", "2");
   }
 
   const res = await fetch(`${baseUrl}?${params.toString()}`, {
