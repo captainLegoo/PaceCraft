@@ -7,16 +7,18 @@ import { useI18n } from "../i18n";
 export default function Fitness() {
   const { isZh } = useI18n();
   const [f, setF] = useState<any>(null);
+  const [climate30d, setClimate30d] = useState<any>(null);
   const [p, setP] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
-      api.fitness().then((r) => r.latest).catch(() => null),
+      api.fitness().catch(() => null),
       api.prediction().catch(() => null),
     ])
-      .then(([fitLatest, predReport]) => {
-        setF(fitLatest);
+      .then(([fitRes, predReport]) => {
+        setF(fitRes?.latest ?? null);
+        setClimate30d((fitRes as any)?.climate30d ?? null);
         setP(predReport);
       })
       .catch((e) => setErr(e.message));
@@ -118,6 +120,39 @@ export default function Fitness() {
           </div>
         </div>
       </div>
+
+      {climate30d && climate30d.sampleCount > 0 && (
+        <div className="card" style={{ marginBottom: 14, padding: "12px 16px" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13 }}>
+                {isZh ? "近 30 天训练气候与热修正有氧效率 (EF)" : "30-Day Training Climate & Heat-Adjusted EF"}
+              </div>
+              <div style={{ fontSize: 12, color: "var(--text-dim)", marginTop: 3 }}>
+                {isZh
+                  ? `室外均值 ${climate30d.avgTempC}°C${climate30d.avgHumidityPct != null ? ` / 湿度 ${climate30d.avgHumidityPct}%` : ""}${climate30d.avgDewPointC != null ? ` · 露点 ${climate30d.avgDewPointC}°C` : ""}（${climate30d.sampleCount} 场，其中湿热 ${climate30d.hotRunCount} 场）`
+                  : `Outdoor avg ${climate30d.avgTempC}°C${climate30d.avgHumidityPct != null ? ` / ${climate30d.avgHumidityPct}% RH` : ""} (${climate30d.sampleCount} runs, ${climate30d.hotRunCount} hot/humid)`}
+              </div>
+            </div>
+            {climate30d.rawEf != null && climate30d.heatAdjustedEf != null && (
+              <div style={{ textAlign: "right", fontSize: 12 }}>
+                <div>
+                  {isZh ? "原始 EF " : "Raw EF "}<strong>{climate30d.rawEf.toFixed(2)}</strong>
+                  {" → "}
+                  {isZh ? "热修正 EF " : "Heat-Adj EF "}<strong style={{ color: "var(--accent)" }}>{climate30d.heatAdjustedEf.toFixed(2)}</strong>
+                </div>
+                {climate30d.efSuppressionPct != null && climate30d.efSuppressionPct > 0.3 && (
+                  <div style={{ fontSize: 11, color: "var(--text-dim)" }}>
+                    {isZh
+                      ? `湿热环境压制了约 ${climate30d.efSuppressionPct}% 的表观有氧效率`
+                      : `Heat/humidity suppressed apparent EF by ~${climate30d.efSuppressionPct}%`}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 比赛成绩预测卡片组 */}
       <div className="card" style={{ marginBottom: 14 }}>

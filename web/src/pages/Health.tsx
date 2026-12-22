@@ -193,6 +193,39 @@ export default function Health() {
         )}
       </div>
 
+      {d.climate3d && d.climate3d.sampleCount > 0 && (
+        <div
+          className="card"
+          style={{
+            marginBottom: 16,
+            padding: "11px 16px",
+            borderLeft: `3px solid ${
+              d.climate3d.heatRisk === "high"
+                ? "#ef4444"
+                : d.climate3d.heatRisk === "moderate"
+                  ? "#f97316"
+                  : d.climate3d.coldRunCount > 0 && (d.climate3d.avgTempC ?? 99) <= 5
+                    ? "#0ea5e9"
+                    : "#10b981"
+            }`,
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8, marginBottom: 4 }}>
+            <span style={{ fontWeight: 600, fontSize: 13 }}>
+              {isZh ? "近 3 天训练气候与恢复建议" : "3-Day Climate & Recovery Context"}
+            </span>
+            <span style={{ fontSize: 12, color: "var(--text-dim)" }}>
+              {isZh
+                ? `均温 ${d.climate3d.avgTempC}°C${d.climate3d.avgHumidityPct != null ? ` / 湿度 ${d.climate3d.avgHumidityPct}%` : ""}（${d.climate3d.sampleCount} 次室外训练）`
+                : `Avg ${d.climate3d.avgTempC}°C${d.climate3d.avgHumidityPct != null ? ` / ${d.climate3d.avgHumidityPct}% RH` : ""} (${d.climate3d.sampleCount} outdoor runs)`}
+            </span>
+          </div>
+          <div style={{ fontSize: 12.5, color: "var(--text)", lineHeight: 1.55 }}>
+            {isZh ? d.climate3d.recoveryAdviceZh : d.climate3d.recoveryAdviceEn}
+          </div>
+        </div>
+      )}
+
       {/* ============================================================
           佳明生态模块（仅当存在佳明数据且当前视图包含佳明时显示）
           ============================================================ */}

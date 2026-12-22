@@ -176,3 +176,63 @@ export async function downloadGarminFit(
   }
   return null;
 }
+
+export type GarminWeatherResult = {
+  tempC: number | null;
+  humidityPct: number | null;
+  dewPointC: number | null;
+  apparentTempC: number | null;
+  windSpeedKmh: number | null;
+  weatherCode: number | null;
+};
+
+/**
+ * 获取 Garmin 活动对应的官方天气数据（气温、体感温度、露点、相对湿度、风速）。
+ * Garmin `/activity-service/activity/{id}/weather` 规范返回华氏度 (°F) 与英里/小时 (mph)，
+ * 此处统一转换为摄氏度 (°C) 与 km/h。
+ */
+export async function fetchGarminActivityWeather(
+  activityId: number | string,
+  region?: GarminRegion,
+): Promise<GarminWeatherResult | null> {
+  try {
+    const res = await garminFetch(`/activity-service/activity/${activityId}/weather`, {}, region);
+    if (!res.ok) return null;
+    const data = (await res.json()) as Record<string, any> | null;
+    if (!data || typeof data !== "object") return null;
+
+    const fToC = (val: unknown): number | null => {
+      if (val == null || typeof val !== "number" || !Number.isFinite(val)) return null;
+      const c = ((val - 32) * 5) / 9;
+      if (c < -50 || c > 60) return null;
+      return Math.round(c * 10) / 10;
+    };
+
+    const tempC = fToC(data.temp);
+    const apparentTempC = fToC(data.apparentTemp);
+    const dewPointC = fToC(data.dewPoint);
+    const humidityPct =
+      typeof data.relativeHumidity === "number" && Number.isFinite(data.relativeHumidity)
+        ? Math.min(100, Math.max(0, Math.round(data.relativeHumidity)))
+        : null;
+    const windSpeedKmh =
+      typeof data.windSpeed === "number" && Number.isFinite(data.windSpeed) && data.windSpeed >= 0
+        ? Math.round(data.windSpeed * 1.60934 * 10) / 10
+        : null;
+    const weatherCode =
+      typeof data.weatherTypeDTO?.weatherTypePk === "number" ? data.weatherTypeDTO.weatherTypePk : null;
+
+    if (tempC == null && humidityPct == null) return null;
+
+    return {
+      tempC,
+      humidityPct,
+      dewPointC,
+      apparentTempC,
+      windSpeedKmh,
+      weatherCode,
+    };
+  } catch {
+    return null;
+  }
+}

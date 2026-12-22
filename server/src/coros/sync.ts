@@ -1,6 +1,7 @@
 import { db, sqlite } from "../db/client.ts";
 import { upsertUserProfile } from "./user-profile.ts";
 import { detectActivityConflicts } from "../conflicts.ts";
+import { backfillMissingWeather } from "../weather.ts";
 import {
   activityDetails,
   activities,
@@ -508,6 +509,19 @@ export async function syncAll(
     }
   } catch (e) {
     console.warn("[Deduplication] 智能去重检测失败:", e);
+  }
+
+  // 自动为新同步或缺失天气的室外活动联网补齐当时气温与湿度（Open-Meteo 网格批量查询，失败不阻塞主同步）
+  try {
+    const syncLabelIds = [...byId.keys()];
+    if (syncLabelIds.length > 0) {
+      const weatherRes = await backfillMissingWeather({ labelIds: syncLabelIds });
+      if (weatherRes.updated > 0) {
+        console.log(`[Weather] COROS 同步自动补齐 ${weatherRes.updated} 次活动的温湿度数据`);
+      }
+    }
+  } catch (e) {
+    console.warn("[Weather] COROS 活动气象补齐失败（已忽略）:", e);
   }
 
   return {

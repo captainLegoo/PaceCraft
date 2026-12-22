@@ -26,6 +26,7 @@ import {
 import { syncAll, type SyncProgress } from "./coros/sync.ts";
 import { saveSportTypeCodes, sportSettingsPayload } from "./sports/types.ts";
 import { backfillAltitude, fitQuotaStatus, followState, startFollow, stopFollow } from "./auto-sync.ts";
+import { backfillMissingWeather, evaluateHeatImpact, isIndoorSportType, summarizeClimateWindow } from "./weather.ts";
 import {
   buildRaceProfile,
   createRace,
@@ -1638,8 +1639,12 @@ app
       const unifiedLoad = d?.trainingLoad != null
         ? d.trainingLoad
         : computeUnifiedTrimp(a.durationSec ?? 0, a.avgHr);
+      const heatImpact = !isIndoorSportType(a.sportType)
+        ? evaluateHeatImpact(a.tempC, a.humidityPct, a.dewPointC, a.avgPaceSec)
+        : null;
       return {
         ...a,
+        heatImpact,
         detail: d ? {
           avgCadence: d.avgCadence, avgPower: d.avgPower, trainingLoad: unifiedLoad,
           trainingFocus: d.trainingFocus, performance: d.performance, aerobicTe: d.aerobicTe,
@@ -1694,9 +1699,14 @@ app
     const age = ageFromBirthday(profile?.birthday ?? null);
     const session = buildSessions().find((s) => s.labelIds.includes(params.labelId));
 
+    const heatImpact = !isIndoorSportType(activity.sportType)
+      ? evaluateHeatImpact(activity.tempC, activity.humidityPct, activity.dewPointC, activity.avgPaceSec)
+      : null;
+
     return {
       activity,
       detail,
+      heatImpact,
       comparisonActivity,
       sessionKey: session?.key ?? null,
       laps: lapRows,
@@ -1716,6 +1726,23 @@ app
       },
     };
   })
+
+  // ---------- 跑步环境温湿度历史回填 ----------
+  .post("/api/weather/backfill", async ({ body }) => {
+    const b = (body ?? {}) as { limit?: number; labelIds?: string[] };
+    const limit = typeof b.limit === "number" && b.limit > 0 ? Math.min(b.limit, 1000) : 400;
+    const res = await backfillMissingWeather({
+      limit,
+      labelIds: Array.isArray(b.labelIds) ? b.labelIds : undefined,
+    });
+    return { ok: true, ...res };
+  })
+
+  .get("/api/weather/climate", () => ({
+    climate3d: summarizeClimateWindow(3),
+    climate7d: summarizeClimateWindow(7),
+    climate30d: summarizeClimateWindow(30),
+  }))
 
   // ---------- 跨品牌活动冲突与智能去重 ----------
   .get("/api/conflicts", () => {
@@ -1781,6 +1808,7 @@ app
         records: garminHealthRows,
         latest: latestGarmin,
       },
+      climate3d: summarizeClimateWindow(3),
     };
   })
   .post("/api/garmin/sync-health", async () => {
@@ -1790,10 +1818,12 @@ app
   .get("/api/fitness", () => ({
     latest: one(db.select().from(fitness).orderBy(desc(fitness.capturedAt)).limit(1).all()),
     history: db.select().from(fitness).orderBy(asc(fitness.capturedAt)).all(),
+    climate30d: summarizeClimateWindow(30),
   }))
 
   .get("/api/recovery", () => ({
     latest: one(db.select().from(recovery).orderBy(desc(recovery.capturedAt)).limit(1).all()),
+    climate3d: summarizeClimateWindow(3),
   }))
 
   .get("/api/profile", () => {

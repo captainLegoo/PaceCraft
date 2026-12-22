@@ -25,6 +25,7 @@ import {
 } from "./engine.ts";
 import { computeFatigue, restingHrBaseline } from "./fatigue.ts";
 import { computeDailyLoads } from "./dailyLoad.ts";
+import { evaluateHeatImpact, isIndoorSportType, summarizeClimateWindow } from "../weather.ts";
 
 /** Tanaka 公式：最大心率 = 208 - 0.7 × 年龄 */
 export const tanakaMaxHr = (age: number) => 208 - 0.7 * age;
@@ -86,6 +87,10 @@ export function buildReport() {
       labelId: laps.labelId,
       date: activities.dateLabel,
       startTs: activities.startTs,
+      sportType: activities.sportType,
+      tempC: activities.tempC,
+      humidityPct: activities.humidityPct,
+      dewPointC: activities.dewPointC,
       lapIndex: laps.lapIndex,
       distanceM: laps.distanceM,
       timeSec: laps.timeSec,
@@ -99,6 +104,20 @@ export function buildReport() {
     .all();
 
   const clean = sanitizeLaps(rawLaps as any[]);
+  const lapWeatherByAct = new Map<
+    string,
+    { sportType: number; tempC: number | null; humidityPct: number | null; dewPointC: number | null }
+  >();
+  for (const r of rawLaps) {
+    if (!lapWeatherByAct.has(r.labelId)) {
+      lapWeatherByAct.set(r.labelId, {
+        sportType: r.sportType,
+        tempC: r.tempC,
+        humidityPct: r.humidityPct,
+        dewPointC: r.dewPointC,
+      });
+    }
+  }
 
   // ---- 拟合爬升代价模型（用全部分圈，不只 1km）----
   // 只用 1km 分圈会让样本里几乎没有短距离段，爬升率的取值范围变窄；
@@ -113,12 +132,41 @@ export function buildReport() {
 
   const climbModel = fitClimbModel(modelSamples);
 
-  // ---- 给每个分圈算平路等效配速（GAP）----
-  // 后续所有能力计算都用 GAP，地形才不会污染阈值和成绩外推。
+  // ---- 给每个分圈算平路 + 湿热等效配速（GAP + Conservative Heat Adjustment）----
+  // 后续所有能力计算都用折算后的等效配速，地形与湿热天气才不会污染阈值和成绩外推。
+  // 预测模型采用 0.65 阻尼系数，避免微气候误差导致预测过度乐观。
+  const MODEL_HEAT_DAMPING = 0.65;
+  let heatAdjustedLaps = 0;
+  let heatPenaltySum = 0;
+  const heatAdjustedActs = new Set<string>();
+
   for (const l of clean) {
     l.climbRate = climbRate(l.elevGain, l.distanceM / 1000);
-    l.gapPaceSec = flatEquivalentPace(l.timeSec / (l.distanceM / 1000), l.climbRate, climbModel);
+    let eqPace = flatEquivalentPace(l.timeSec / (l.distanceM / 1000), l.climbRate, climbModel);
+    const w = lapWeatherByAct.get(l.labelId);
+    if (w && !isIndoorSportType(w.sportType) && w.tempC != null) {
+      const heat = evaluateHeatImpact(w.tempC, w.humidityPct, w.dewPointC, eqPace);
+      if (heat && heat.penaltyPct > 0) {
+        const effPenaltyPct = heat.penaltyPct * MODEL_HEAT_DAMPING;
+        eqPace = eqPace / (1 + effPenaltyPct / 100);
+        heatAdjustedLaps++;
+        heatPenaltySum += effPenaltyPct;
+        heatAdjustedActs.add(l.labelId);
+      }
+    }
+    l.gapPaceSec = eqPace;
   }
+
+  const climate30d = summarizeClimateWindow(30);
+  const heatAdjustment = {
+    enabled: heatAdjustedLaps > 0,
+    adjustedActivities: heatAdjustedActs.size,
+    adjustedLaps: heatAdjustedLaps,
+    avgAppliedPenaltyPct: heatAdjustedLaps > 0 ? round(heatPenaltySum / heatAdjustedLaps, 2) : 0,
+    recent30dAvgTempC: climate30d.avgTempC,
+    recent30dAvgHumidityPct: climate30d.avgHumidityPct,
+    recent30dHotRuns: climate30d.hotRunCount,
+  };
 
   // ---- 按活动分桶分圈并标定间歇跑活动 ----
   const byAct = new Map<string, typeof clean>();
@@ -357,6 +405,8 @@ export function buildReport() {
     // 爬升相关：代价模型 + 爬升能力 + 训练量地形分布
     climb,
     terrainSplit,
+    // 湿热/低温气候对预测样本的保守折算汇总
+    heatAdjustment,
     // 只回传最佳锚点（10 条），完整明细留在服务端，避免 127KB 的载荷
     efforts: [...bestOne.values()].sort((a, b) => a.targetKm - b.targetKm),
     candidateCounts: Object.fromEntries(

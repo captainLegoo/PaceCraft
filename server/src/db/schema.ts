@@ -44,6 +44,17 @@ export const activities = sqliteTable(
     duplicateOf: text("duplicate_of"),
     /** 冲突解决状态：auto_primary / auto_duplicate / manual_primary / manual_duplicate / manual_keep_both */
     conflictStatus: text("conflict_status"),
+    /** 跑步当时的环境气象数据（Garmin 官方天气接口或 Open-Meteo 历史气象反查） */
+    tempC: real("temp_c"),
+    humidityPct: integer("humidity_pct"),
+    dewPointC: real("dew_point_c"),
+    apparentTempC: real("apparent_temp_c"),
+    windSpeedKmh: real("wind_speed_kmh"),
+    weatherCode: integer("weather_code"),
+    /** 气象来源：garmin / open-meteo / open-meteo-forecast / copied */
+    weatherSource: text("weather_source"),
+    /** 气象拉取时间戳（unix epoch 秒） */
+    weatherFetchedAt: integer("weather_fetched_at"),
   },
   (t) => [index("idx_activities_date").on(t.date), index("idx_activities_sport").on(t.sportType)],
 );

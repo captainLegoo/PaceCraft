@@ -15,14 +15,27 @@ export default function ActivityDetailView({
   const { t, isZh } = useI18n();
   const [data, setData] = useState<ActivityDetail | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [weatherLoading, setWeatherLoading] = useState(false);
 
   const load = () => api.activity(labelId).then(setData).catch((e) => setErr(e.message));
   useEffect(() => { setData(null); setErr(null); load(); }, [labelId]);
 
+  const fetchSingleWeather = async () => {
+    setWeatherLoading(true);
+    try {
+      await api.backfillWeather({ labelIds: [labelId] });
+      await load();
+    } catch {
+      // ignore
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
+
   if (err) return <div className="banner error">{err}</div>;
   if (!data) return <div><div className="skeleton skeleton-hero" /><div className="skeleton skeleton-row" /><div className="skeleton skeleton-row" /><div className="skeleton skeleton-row" /></div>;
 
-  const { activity: a, detail: d, laps, scatter, zones, lapSummary } = data;
+  const { activity: a, detail: d, laps, scatter, zones, lapSummary, heatImpact } = data;
   const fullLaps = laps.length > 1 ? laps.slice(0, -1) : laps;
   const fastest = lapSummary.fastestLapSec ?? 0;
   const slowest = lapSummary.slowestLapSec ?? fastest;
@@ -121,6 +134,100 @@ export default function ActivityDetailView({
         <Stat icon={IconMountain} label={isZh ? "爬升 / 下降" : "Elev Gain / Loss"} value={d?.elevGain ?? null} unit={`/ ${d?.elevLoss ?? "—"} m`} />
         <Stat icon={IconLoad} label={isZh ? "训练负荷" : "Training Load"} value={d?.trainingLoad ?? null} hint={d?.aerobicTe != null ? (isZh ? `有氧 TE ${d.aerobicTe}｜无氧 TE ${d.anaerobicTe}` : `Aerobic TE ${d.aerobicTe} | Anaerobic TE ${d.anaerobicTe}`) : undefined} />
       </div>
+
+      {a.tempC != null ? (
+        <div
+          className="card"
+          style={{
+            marginBottom: 14,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 12,
+            padding: "12px 16px",
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <span style={{ fontWeight: 600, fontSize: 13 }}>
+              {isZh ? "当时环境气象" : "Run Weather"}
+            </span>
+            <span style={{ fontSize: 14, fontWeight: 700 }}>
+              {a.tempC.toFixed(1)}°C
+              {a.humidityPct != null ? ` · ${isZh ? "湿度" : "RH"} ${a.humidityPct}%` : ""}
+            </span>
+            {a.dewPointC != null && (
+              <span style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                {isZh ? `露点 ${a.dewPointC.toFixed(1)}°C` : `Dew Pt ${a.dewPointC.toFixed(1)}°C`}
+              </span>
+            )}
+            {a.windSpeedKmh != null && (
+              <span style={{ fontSize: 12, color: "var(--text-dim)" }}>
+                {isZh ? `风速 ${a.windSpeedKmh.toFixed(1)} km/h` : `Wind ${a.windSpeedKmh.toFixed(1)} km/h`}
+              </span>
+            )}
+            {heatImpact && (
+              <span
+                style={{
+                  fontSize: 11,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  fontWeight: 600,
+                  background:
+                    heatImpact.level === "extreme" || heatImpact.level === "very_hot"
+                      ? "rgba(239, 68, 68, 0.14)"
+                      : heatImpact.level === "hot"
+                        ? "rgba(249, 115, 22, 0.14)"
+                        : heatImpact.level === "cold"
+                          ? "rgba(56, 189, 248, 0.14)"
+                          : "rgba(16, 185, 129, 0.12)",
+                  color:
+                    heatImpact.level === "extreme" || heatImpact.level === "very_hot"
+                      ? "#ef4444"
+                      : heatImpact.level === "hot"
+                        ? "#f97316"
+                        : heatImpact.level === "cold"
+                          ? "#0ea5e9"
+                          : "#10b981",
+                }}
+              >
+                {isZh ? heatImpact.labelZh : heatImpact.labelEn}
+              </span>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12, fontSize: 12, color: "var(--text-dim)", flexWrap: "wrap" }}>
+            {heatImpact && heatImpact.penaltyPct > 0 && heatImpact.adjustedPaceSec != null && (
+              <span style={{ color: "var(--text)" }}>
+                {isZh
+                  ? `热修正等效配速 ${fmtPace(heatImpact.adjustedPaceSec)} /km（湿热折损约 ${heatImpact.penaltyPct}% / ${heatImpact.penaltySecPerKm}s）`
+                  : `Heat-adj pace ${fmtPace(heatImpact.adjustedPaceSec)} /km (~${heatImpact.penaltyPct}% / ${heatImpact.penaltySecPerKm}s penalty)`}
+              </span>
+            )}
+            <span style={{ fontSize: 11 }}>
+              {isZh ? "来源：" : "Source: "}
+              {a.weatherSource === "garmin" ? "Garmin" : a.weatherSource === "copied" ? (isZh ? "同场复用" : "Paired") : "Open-Meteo"}
+            </span>
+          </div>
+        </div>
+      ) : a.lat != null && a.lon != null && a.sportType !== 101 && a.sportType !== 201 && a.sportType !== 400 ? (
+        <div
+          className="card"
+          style={{
+            marginBottom: 14,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "10px 16px",
+            fontSize: 12,
+            color: "var(--text-dim)",
+          }}
+        >
+          <span>{isZh ? "尚未获取该次室外训练当时的气温与湿度" : "Weather data not yet fetched for this outdoor run"}</span>
+          <button className="btn" style={{ padding: "4px 10px", fontSize: 12 }} onClick={fetchSingleWeather} disabled={weatherLoading}>
+            {weatherLoading ? (isZh ? "查询中..." : "Fetching...") : (isZh ? "获取当时天气" : "Fetch Weather")}
+          </button>
+        </div>
+      ) : null}
 
       {lapSummary.count > 2 && (
         <>

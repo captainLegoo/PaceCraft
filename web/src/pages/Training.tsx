@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Activity, type LoadPoint, type Race, type Session, type Weekly } from "../api";
+import { api, type Activity, type ClimateWindowSummary, type LoadPoint, type Race, type Session, type Weekly } from "../api";
 import { BarChart, LineChart, fmtDate, fmtDur, fmtPace } from "../charts";
 import { IconCalendar, IconFlag, IconLoad, IconPulse, IconRoute, IconRun, IconShoe } from "../icons";
 import { useI18n } from "../i18n";
@@ -63,6 +63,29 @@ export default function Training({
   const [weeks, setWeeks] = useState(16);
   const [view, setView] = useState<"session" | "record">("session");
   const [loadMode, setLoadMode] = useState<"combo" | "acwr">("combo");
+  const [backfillingWeather, setBackfillingWeather] = useState(false);
+  const [climate7d, setClimate7d] = useState<ClimateWindowSummary | null>(null);
+
+  const missingWeatherCount = acts.filter(
+    (a) => a.tempC == null && a.lat != null && a.lon != null && a.sportType !== 101 && a.sportType !== 201 && a.sportType !== 400,
+  ).length;
+
+  const handleBackfillWeather = async () => {
+    setBackfillingWeather(true);
+    try {
+      await api.backfillWeather({ limit: 400 });
+      const [freshActs, freshClimate] = await Promise.all([
+        api.activities({ limit: "300" }),
+        api.climateSummary().catch(() => null),
+      ]);
+      setActs(freshActs);
+      if (freshClimate) setClimate7d(freshClimate.climate7d);
+    } catch {
+      // ignore
+    } finally {
+      setBackfillingWeather(false);
+    }
+  };
   // 默认只看最近两周：116 场全渲染既慢又没人会从上往下翻
   const [range, setRange] = useState<"2w" | "1m" | "3m" | "all">("2w");
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -74,13 +97,21 @@ export default function Training({
   }, [view, range]);
 
   useEffect(() => {
-    Promise.all([api.weekly(weeks), api.load(90), api.activities({ limit: "200" }), api.sessions(), api.races()])
-      .then(([w, l, a, s, r]) => {
+    Promise.all([
+      api.weekly(weeks),
+      api.load(90),
+      api.activities({ limit: "200" }),
+      api.sessions(),
+      api.races(),
+      api.climateSummary().catch(() => null),
+    ])
+      .then(([w, l, a, s, r, c]) => {
         setWeekly(w);
         setLoad(l);
         setActs(a);
         setSessions(s);
         setRaces(r);
+        if (c) setClimate7d(c.climate7d);
       })
       .catch((e) => setErr(e.message));
   }, [weeks]);
@@ -480,6 +511,27 @@ export default function Training({
                   </div>
                 );
               })()}
+              {climate7d && climate7d.sampleCount > 0 && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    paddingTop: 8,
+                    borderTop: "1px dashed var(--border)",
+                    fontSize: 11.5,
+                    color:
+                      climate7d.heatRisk === "high"
+                        ? "#ef4444"
+                        : climate7d.heatRisk === "moderate"
+                          ? "#f97316"
+                          : "var(--text-dim)",
+                  }}
+                >
+                  <strong style={{ color: "var(--text)" }}>
+                    {isZh ? "近 7 天环境热应激：" : "7-Day Heat Stress: "}
+                  </strong>
+                  {isZh ? climate7d.loadAdviceZh : climate7d.loadAdviceEn}
+                </div>
+              )}
             </div>
           ) : (
             <div style={{ marginTop: 10, padding: "8px 12px", background: "var(--surface-2)", borderRadius: 8, fontSize: 12, lineHeight: 1.5 }}>
@@ -555,9 +607,24 @@ export default function Training({
                   <button key={k} className={range === k ? "active" : ""} onClick={() => setRange(k)}>{lbl}</button>
                 ))}
               </div>
-              <span className="range-info">
-                {isZh ? `共 ${sessions.length} 场，当前显示 ${sessionsInRange.length} 场` : `${sessionsInRange.length} of ${sessions.length} sessions shown`}
-                {range !== "all" && <> · {Math.round(rangeKm)} km{multiInRange.length > 0 && (isZh ? ` · ${multiInRange.length} 场多记录` : ` · ${multiInRange.length} multi-records`)}</>}
+              <span className="range-info" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                {missingWeatherCount > 0 && (
+                  <button
+                    className="btn"
+                    style={{ padding: "3px 10px", fontSize: 12 }}
+                    onClick={handleBackfillWeather}
+                    disabled={backfillingWeather}
+                    title={isZh ? "按起跑经纬度与时间联网补齐历史室外跑的气温与湿度" : "Fetch historical temp & humidity for outdoor runs"}
+                  >
+                    {backfillingWeather
+                      ? (isZh ? "补齐天气中..." : "Fetching Weather...")
+                      : (isZh ? `补齐历史温湿度 (${missingWeatherCount})` : `Fetch Weather (${missingWeatherCount})`)}
+                  </button>
+                )}
+                <span>
+                  {isZh ? `共 ${sessions.length} 场，当前显示 ${sessionsInRange.length} 场` : `${sessionsInRange.length} of ${sessions.length} sessions shown`}
+                  {range !== "all" && <> · {Math.round(rangeKm)} km{multiInRange.length > 0 && (isZh ? ` · ${multiInRange.length} 场多记录` : ` · ${multiInRange.length} multi-records`)}</>}
+                </span>
               </span>
             </div>
             <table>
@@ -642,12 +709,27 @@ export default function Training({
                   <button key={k} className={range === k ? "active" : ""} onClick={() => setRange(k)}>{lbl}</button>
                 ))}
               </div>
-              <span className="range-info">
-                {isZh ? (
-                  <>共 <strong>{acts.length}</strong> 条，当前显示 <strong>{actsInRange.length}</strong> 条</>
-                ) : (
-                  <><strong>{actsInRange.length}</strong> of <strong>{acts.length}</strong> records shown</>
+              <span className="range-info" style={{ display: "inline-flex", alignItems: "center", gap: 10 }}>
+                {missingWeatherCount > 0 && (
+                  <button
+                    className="btn"
+                    style={{ padding: "3px 10px", fontSize: 12 }}
+                    onClick={handleBackfillWeather}
+                    disabled={backfillingWeather}
+                    title={isZh ? "按起跑经纬度与时间联网补齐历史室外跑的气温与湿度" : "Fetch historical temp & humidity for outdoor runs"}
+                  >
+                    {backfillingWeather
+                      ? (isZh ? "补齐天气中..." : "Fetching Weather...")
+                      : (isZh ? `补齐历史温湿度 (${missingWeatherCount})` : `Fetch Weather (${missingWeatherCount})`)}
+                  </button>
                 )}
+                <span>
+                  {isZh ? (
+                    <>共 <strong>{acts.length}</strong> 条，当前显示 <strong>{actsInRange.length}</strong> 条</>
+                  ) : (
+                    <><strong>{actsInRange.length}</strong> of <strong>{acts.length}</strong> records shown</>
+                  )}
+                </span>
               </span>
             </div>
             <table>
@@ -659,6 +741,7 @@ export default function Training({
                   <th>{isZh ? "用时" : "Duration"}</th>
                   <th>{isZh ? "配速" : "Pace"}</th>
                   <th>{isZh ? "心率" : "HR"}</th>
+                  <th>{isZh ? "温湿度" : "Weather"}</th>
                   <th>{isZh ? "步频" : "Cadence"}</th>
                   <th>{isZh ? "负荷" : "Load"}</th>
                   <th>{isZh ? "重点" : "Focus"}</th>
@@ -666,7 +749,7 @@ export default function Training({
               </thead>
               <tbody>
                 {actsInRange.length === 0 && (
-                  <tr><td colSpan={9}><div className="empty-run"><IconCalendar size={40} /><span>{isZh ? "该时间范围内没有训练记录" : "No activity records in this time range"}</span></div></td></tr>
+                  <tr><td colSpan={10}><div className="empty-run"><IconCalendar size={40} /><span>{isZh ? "该时间范围内没有训练记录" : "No activity records in this time range"}</span></div></td></tr>
                 )}
                 {paginatedActs.map((a) => (
                   <tr key={a.labelId} className="clickable" onClick={() => onOpen(a.labelId)}>
@@ -690,6 +773,22 @@ export default function Training({
                     <td className="num">{fmtDur(a.durationSec)}</td>
                     <td className="num">{fmtPace(a.avgPaceSec)}</td>
                     <td className="num">{a.avgHr ?? "—"}</td>
+                    <td
+                      className="num"
+                      title={
+                        a.tempC != null
+                          ? `${a.tempC.toFixed(1)}°C${a.humidityPct != null ? ` / ${a.humidityPct}%` : ""}${a.dewPointC != null ? ` (${isZh ? "露点" : "Dew"} ${a.dewPointC.toFixed(1)}°C)` : ""}${a.heatImpact && a.heatImpact.penaltyPct > 0 && a.heatImpact.adjustedPaceSec != null ? ` · ${isZh ? "热修正配速" : "Heat-adj"} ${fmtPace(a.heatImpact.adjustedPaceSec)}/km` : ""}`
+                          : undefined
+                      }
+                      style={{ whiteSpace: "nowrap", fontSize: 12 }}
+                    >
+                      {a.tempC != null ? (
+                        <span>
+                          {a.tempC.toFixed(0)}°C
+                          {a.humidityPct != null ? <span style={{ color: "var(--text-dim)" }}> / {a.humidityPct}%</span> : null}
+                        </span>
+                      ) : "—"}
+                    </td>
                     <td className="num">{a.detail?.avgCadence ?? "—"}</td>
                     <td className="num">{a.detail?.trainingLoad ?? "—"}</td>
                     <td><span className="pill">{a.detail?.trainingFocus ?? "—"}</span></td>

@@ -6,7 +6,8 @@ import { parseLapsFromFit } from "../fit-parser.ts";
 import { computeUnifiedTrimp, detectActivityConflicts } from "../conflicts.ts";
 import { loadSportTypeCodes, mapGarminSportType } from "../sports/types.ts";
 import { getGarminMultiAuthStatus } from "./auth.ts";
-import { downloadGarminFit, fetchAllGarminActivities } from "./client.ts";
+import { downloadGarminFit, fetchAllGarminActivities, fetchGarminActivityWeather } from "./client.ts";
+import { backfillMissingWeather, isIndoorSportType, saveActivityWeather } from "../weather.ts";
 import { syncGarminHealth } from "./health.ts";
 import type { GarminActivitySummary, GarminRegion } from "./types.ts";
 
@@ -361,6 +362,42 @@ export async function syncGarminActivities(opts?: number | SyncGarminOptions): P
         });
 
         totalFitDownloaded += fitDownloaded;
+      }
+
+      // 为缺失天气的 Garmin 室外活动优先拉取官方天气接口（气温 + 湿度 + 露点）
+      const pendingWeatherActs = activities.filter((act) => {
+        const sport = mapGarminSportType(act.activityType?.typeKey, act.sportTypeId);
+        if (!allowedSportCodes.has(sport.code) || isIndoorSportType(sport.code)) return false;
+        const labelId = `garmin_${act.activityId}`;
+        const row = sqlite.query("SELECT temp_c FROM activities WHERE label_id = ?").get(labelId) as
+          | { temp_c: number | null }
+          | undefined;
+        return row != null && row.temp_c == null;
+      });
+
+      if (pendingWeatherActs.length > 0) {
+        updateProgress({
+          phase: "fit",
+          percent: 91,
+          message: `Garmin (${regionLabel}): 正在获取 ${pendingWeatherActs.length} 次活动的跑步气温与湿度...`,
+        });
+        const fallbackIds: string[] = [];
+        await mapConcurrent(pendingWeatherActs, 4, async (act) => {
+          const labelId = `garmin_${act.activityId}`;
+          const w = await fetchGarminActivityWeather(act.activityId, region);
+          if (w && w.tempC != null) {
+            saveActivityWeather(labelId, { ...w, source: "garmin" });
+          } else {
+            fallbackIds.push(labelId);
+          }
+        });
+        if (fallbackIds.length > 0) {
+          try {
+            await backfillMissingWeather({ labelIds: fallbackIds });
+          } catch (e) {
+            console.warn("[Weather] Garmin 缺失天气 Open-Meteo 兜底失败:", e);
+          }
+        }
       }
     }
 

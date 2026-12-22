@@ -1,3 +1,37 @@
+export type HeatImpact = {
+  level: "cold" | "ideal" | "warm" | "hot" | "very_hot" | "extreme";
+  labelZh: string;
+  labelEn: string;
+  penaltyPct: number;
+  penaltySecPerKm: number | null;
+  adjustedPaceSec: number | null;
+  combinedF: number;
+  dewPointC: number;
+};
+
+export type ClimateWindowSummary = {
+  days: number;
+  sampleCount: number;
+  avgTempC: number | null;
+  maxTempC: number | null;
+  minTempC: number | null;
+  avgHumidityPct: number | null;
+  avgDewPointC: number | null;
+  hotRunCount: number;
+  severeHotRunCount: number;
+  coldRunCount: number;
+  hotDistanceKm: number;
+  avgHeatPenaltyPct: number;
+  heatRisk: "none" | "low" | "moderate" | "high";
+  loadAdviceZh: string;
+  loadAdviceEn: string;
+  recoveryAdviceZh: string;
+  recoveryAdviceEn: string;
+  rawEf: number | null;
+  heatAdjustedEf: number | null;
+  efSuppressionPct: number | null;
+};
+
 export type Activity = {
   labelId: string; sportType: number; sportName: string;
   date: string; dateLabel: string;
@@ -9,6 +43,14 @@ export type Activity = {
   location: string | null; lat: number | null; lon: number | null;
   durationSec: number | null; distanceKm: number | null;
   avgPaceSec: number | null; avgHr: number | null; calories: number | null;
+  tempC?: number | null;
+  humidityPct?: number | null;
+  dewPointC?: number | null;
+  apparentTempC?: number | null;
+  windSpeedKmh?: number | null;
+  weatherCode?: number | null;
+  weatherSource?: string | null;
+  heatImpact?: HeatImpact | null;
   detail: null | {
     avgCadence: number | null; avgPower: number | null; trainingLoad: number | null;
     trainingFocus: string | null; performance: string | null; aerobicTe: number | null;
@@ -32,6 +74,7 @@ export type AiReport = {
 export type ActivityDetail = {
   activity: Activity & { raw?: string };
   detail: Record<string, any> | null;
+  heatImpact?: HeatImpact | null;
   comparisonActivity?: { activity: Activity; detail: Record<string, any> | null; laps: Lap[] } | null;
   sessionKey?: string | null;
   laps: Lap[];
@@ -460,6 +503,21 @@ export const api = {
     return req<Activity[]>("/api/activities" + (q ? "?" + q : ""));
   },
   activity: (labelId: string) => req<ActivityDetail>("/api/activities/" + labelId),
+  backfillWeather: (opts?: { limit?: number; labelIds?: string[] }) =>
+    req<{
+      ok: boolean;
+      totalChecked: number;
+      updated: number;
+      copiedFromPair: number;
+      skippedIndoorOrNoGps: number;
+      failed: number;
+    }>("/api/weather/backfill", { method: "POST", body: JSON.stringify(opts ?? {}) }),
+  climateSummary: () =>
+    req<{
+      climate3d: ClimateWindowSummary;
+      climate7d: ClimateWindowSummary;
+      climate30d: ClimateWindowSummary;
+    }>("/api/weather/climate"),
 
   sessions: (params: Record<string, string> = {}) => {
     const q = new URLSearchParams(params).toString();

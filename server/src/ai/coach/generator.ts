@@ -611,7 +611,15 @@ export async function generateTwoWeekRollingPlan(profileId: number, startFromDat
   * 长跑/长距离指定日: ${["周日", "周一", "周二", "周三", "周四", "周五", "周六"][profile.longRunDay]}
   * 备赛目标模式: ${targetRaceDate ? `目标赛事备战 (比赛日: ${targetRaceDate}, 目标距离: ${profile.targetDistance === "marathon" || profile.targetDistance === "general" ? "全马" : profile.targetDistance})` : "常态进阶与健康维持 (无比赛，3:1 阶梯超补偿进阶)"}
   * 今日日期: ${todayStr} (处于第 1 周)
-  * 气候环境: ${profile.climateType === "humid_hot" ? "湿热环境 (注意排汗电解质消耗)" : profile.climateType === "cold_snow" ? "低温寒冷 (延长热身防拉伤)" : "适宜气温"}
+  * 气候环境: ${
+    profile.climateType === "humid_hot" || (profile.climateType === "auto" && baseline.detectedClimate.isHotHumid)
+      ? `湿热环境（近况均值 ${baseline.detectedClimate.avgTempC != null ? `${baseline.detectedClimate.avgTempC}°C` : "偏高"}${baseline.detectedClimate.avgHumidityPct != null ? ` / 湿度 ${baseline.detectedClimate.avgHumidityPct}%` : ""}，注意排汗电解质消耗，适当放宽配速目标并重视心率监控）`
+      : profile.climateType === "cold_snow" || (profile.climateType === "auto" && baseline.detectedClimate.isCold)
+        ? `低温寒冷（近况均值 ${baseline.detectedClimate.avgTempC != null ? `${baseline.detectedClimate.avgTempC}°C` : "偏低"}，延长动态热身防拉伤）`
+        : baseline.detectedClimate.avgTempC != null
+          ? `适宜气温（近况均值 ${baseline.detectedClimate.avgTempC}°C${baseline.detectedClimate.avgHumidityPct != null ? ` / 湿度 ${baseline.detectedClimate.avgHumidityPct}%` : ""}）`
+          : "适宜气温"
+  }
 ${goalEval ? `
 - 跑者期望达成目标成绩与当前能力深度诊断：
   * 目标赛事项目: ${profile.targetDistance === "marathon" || profile.targetDistance === "general" ? "全程马拉松" : profile.targetDistance === "half_marathon" ? "半程马拉松" : profile.targetDistance}

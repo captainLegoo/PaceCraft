@@ -11,6 +11,7 @@ import {
   TERRAIN_LABEL,
 } from "../terrain.ts";
 import { altitudeAdjustPace, describeAltitude, getAltitude } from "../altitude.ts";
+import { describeWeatherForPrompt, evaluateHeatImpact, isIndoorSportType } from "../weather.ts";
 
 export type AiConfig = {
   provider: "openai" | "anthropic";
@@ -466,6 +467,7 @@ export const SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉松�
 - **爬升 0 m 或爬升率极低是有意义的结论，不是缺数据**。田径场/操场跑全场爬升就是 0，
   此时直接按平路场分析，不要因为「爬升 0」就打折扣或说「地形数据不可信」。
 - 若标注了**海拔**，说明这次训练在高原：高原会让配速天然变慢约 2.5 s/km 每 1000m，这是生理性的，不是退步。跨海拔比较配速前必须先折算。
+- 若标注了**环境气象（气温/湿度/露点）**，湿热环境会显著抬高心率与排汗脱水负荷（导致同等心率配速变慢或后程心率漂移），跨天气比较配速时请参考给出的热修正等效配速，不要把湿热掉速误判为体能退步。
 
 心率判读（重要）：
 - 用**五区间心率法**，按 HRR（储备心率）占比判定，不是 %HRmax，也不是均匀分段：
@@ -515,6 +517,19 @@ export function buildUserPrompt(ctx: AnalysisContext): string {
             `本次配速折算到海平面约等于 ${fmtPace((a.avgPaceSec ?? 0) - penalty)}；` +
             `若与平原训练比较，必须先做这个折算，否则会误判为退步。`,
         );
+      }
+    }
+    if (!isIndoorSportType(a.sportType)) {
+      const weatherDesc = describeWeatherForPrompt(a.tempC, a.humidityPct, a.dewPointC, a.windSpeedKmh, a.avgPaceSec);
+      if (weatherDesc) {
+        parts.push(`- **环境气象**：${weatherDesc}`);
+        const heat = evaluateHeatImpact(a.tempC, a.humidityPct, a.dewPointC, a.avgPaceSec);
+        if (heat && (heat.level === "hot" || heat.level === "very_hot" || heat.level === "extreme")) {
+          parts.push(
+            `- ⚠ 本次处于**${heat.labelZh}**环境（露点 ${heat.dewPointC.toFixed(1)}°C），配速衰减约 ${heat.penaltyPct}%；` +
+              `后程心率漂移与掉速很大程度受热应激和排汗脱水影响，请结合热修正等效配速客观评估状态。`,
+          );
+        }
       }
     }
     parts.push(`\n## 训练明细`);
@@ -662,6 +677,7 @@ export const SESSION_SYSTEM_PROMPT = `你是一位资深跑步教练，专精马
 - 只有在**高差**异常大（全程最高与最低海拔相差几十米以上）而爬升读数却很小时，
   才说明气压计噪声干扰，此时说明即可，不要把它当成有爬升的训练。
 - 若标注了**海拔**，按 2.5 s/km 每 1000m 做高原折算后再比较；不要把高原的慢配速说成状态下滑。
+- 若标注了**环境气象（气温/湿度/露点）**，湿热会显著抬高心率与后程漂移，评估状态与抗疲劳时须结合热修正等效配速。
 
 心率判读（重要）：
 - 用**五区间心率法**，按 HRR 占比判定：
@@ -849,6 +865,24 @@ export function buildSessionUserPrompt(ctx: SessionCtx): string {
           `- ⚠ 本场含**高原训练**，海拔惩罚约 ${penalty.toFixed(1)} s/km。` +
             `高原配速不可与平原直接比较，先折算再判断进步或退步。`,
         );
+      }
+    }
+    const weatherAct = acts.find((x) => !isIndoorSportType(x.sportType) && x.tempC != null);
+    if (weatherAct) {
+      const sessionPace = session.totals.distanceKm > 0 ? session.totals.durationSec / session.totals.distanceKm : weatherAct.avgPaceSec;
+      const weatherDesc = describeWeatherForPrompt(
+        weatherAct.tempC,
+        weatherAct.humidityPct,
+        weatherAct.dewPointC,
+        weatherAct.windSpeedKmh,
+        sessionPace,
+      );
+      if (weatherDesc) {
+        parts.push(`- **环境气象**：${weatherDesc}`);
+        const heat = evaluateHeatImpact(weatherAct.tempC, weatherAct.humidityPct, weatherAct.dewPointC, sessionPace);
+        if (heat && (heat.level === "hot" || heat.level === "very_hot" || heat.level === "extreme")) {
+          parts.push(`- ⚠ 本场处于**${heat.labelZh}**环境（热衰减约 ${heat.penaltyPct}%），评估配速与心率漂移时须充分计入热应激。`);
+        }
       }
     }
   }

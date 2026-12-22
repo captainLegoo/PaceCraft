@@ -3,6 +3,7 @@ import { activities, activityDetails, laps, users } from "../../db/schema.ts";
 import { and, desc, gte, lte, ne, eq } from "drizzle-orm";
 import { vdotOf, vdotPredict } from "../../prediction/engine.ts";
 import { buildReport } from "../../prediction/pipeline.ts";
+import { evaluateHeatImpact } from "../../weather.ts";
 
 export interface BaselineSnapshot {
   hasData: boolean; // 是否拥有真实跑步记录与有效生理数据
@@ -45,6 +46,8 @@ export interface BaselineSnapshot {
   };
   detectedClimate: {
     avgTempC: number | null;
+    avgHumidityPct?: number | null;
+    avgDewPointC?: number | null;
     isHotHumid: boolean;
     isCold: boolean;
   };
@@ -346,6 +349,9 @@ export function computeAthleteBaseline(referenceDateStr?: string): BaselineSnaps
       avgPaceSec: activities.avgPaceSec,
       avgHr: activities.avgHr,
       isDuplicate: activities.isDuplicate,
+      tempC: activities.tempC,
+      humidityPct: activities.humidityPct,
+      dewPointC: activities.dewPointC,
       raw: activities.raw,
     })
     .from(activities)
@@ -396,6 +402,8 @@ export function computeAthleteBaseline(referenceDateStr?: string): BaselineSnaps
       },
       detectedClimate: {
         avgTempC: null,
+        avgHumidityPct: null,
+        avgDewPointC: null,
         isHotHumid: false,
         isCold: false,
       },
@@ -421,13 +429,19 @@ export function computeAthleteBaseline(referenceDateStr?: string): BaselineSnaps
   let longestRunKm = 0;
   let totalKm = 0;
   const temps: number[] = [];
+  const humidities: number[] = [];
+  const dewPoints: number[] = [];
 
   for (const act of acts) {
     const dist = act.distanceKm ?? 0;
     totalKm += dist;
     if (dist > longestRunKm) longestRunKm = dist;
 
-    if (act.raw) {
+    if (act.tempC != null) {
+      temps.push(act.tempC);
+      if (act.humidityPct != null) humidities.push(act.humidityPct);
+      if (act.dewPointC != null) dewPoints.push(act.dewPointC);
+    } else if (act.raw) {
       try {
         const rawObj = JSON.parse(act.raw);
         if (rawObj.avg_temperature != null) {
@@ -590,22 +604,37 @@ export function computeAthleteBaseline(referenceDateStr?: string): BaselineSnaps
       const ef2 = calcHalfRatio(secondHalf);
       if (ef1 > 0 && ef2 > 0) {
         const drift = Math.round(((ef1 - ef2) / ef1) * 1000) / 10;
+        const heat = evaluateHeatImpact(targetAct.tempC, targetAct.humidityPct, targetAct.dewPointC);
+        const isHeatStressed = heat != null && (heat.level === "hot" || heat.level === "very_hot" || heat.level === "extreme");
+        const weatherTag =
+          targetAct.tempC != null
+            ? `（当时 ${targetAct.tempC}°C${targetAct.humidityPct != null ? ` / 湿度 ${targetAct.humidityPct}%` : ""}）`
+            : "";
         decouplingResult = {
           tested: true,
           driftPct: drift,
           status: drift <= 5.0 ? "healthy" : "drifted",
           summary:
             drift <= 5.0
-              ? `有氧效率极佳（漂移仅 ${drift}% < 5%），心血管完全无脱偶合。`
-              : `后半程心率漂移达 ${drift}% (>5%)，提示有氧耐受或抗脱水能力有待进一步打磨。`,
+              ? `有氧效率极佳（漂移仅 ${drift}% < 5%${weatherTag}），心血管完全无脱偶合。`
+              : isHeatStressed
+                ? `后半程心率漂移达 ${drift}% (>5%)${weatherTag}，该次长跑处于${heat!.labelZh}环境，漂移主要受热应激与排汗脱水影响，建议加强湿热补水补盐而非盲目怀疑有氧基础。`
+                : `后半程心率漂移达 ${drift}% (>5%)${weatherTag}，提示有氧耐受或抗脱水能力有待进一步打磨。`,
         };
       }
     }
   }
 
   const avgTemp = temps.length > 0 ? Math.round((temps.reduce((s, t) => s + t, 0) / temps.length) * 10) / 10 : null;
-  const isHotHumid = avgTemp != null && avgTemp >= 28;
-  const isCold = avgTemp != null && avgTemp <= 3;
+  const avgHumidity =
+    humidities.length > 0 ? Math.round(humidities.reduce((s, h) => s + h, 0) / humidities.length) : null;
+  const avgDewPoint =
+    dewPoints.length > 0 ? Math.round((dewPoints.reduce((s, d) => s + d, 0) / dewPoints.length) * 10) / 10 : null;
+  const isHotHumid =
+    (avgDewPoint != null && avgDewPoint >= 20) ||
+    (avgTemp != null && avgTemp >= 28) ||
+    (avgTemp != null && avgTemp >= 25 && avgHumidity != null && avgHumidity >= 75);
+  const isCold = avgTemp != null && avgTemp <= 5;
 
   const marathonPred = Math.round(vdotPredict(bestVdot, 42.195) ?? 11500);
   const halfMarathonPred = Math.round(vdotPredict(bestVdot, 21.0975) ?? 5400);
@@ -645,6 +674,8 @@ export function computeAthleteBaseline(referenceDateStr?: string): BaselineSnaps
     cardiacDecoupling: decouplingResult,
     detectedClimate: {
       avgTempC: avgTemp,
+      avgHumidityPct: avgHumidity,
+      avgDewPointC: avgDewPoint,
       isHotHumid,
       isCold,
     },

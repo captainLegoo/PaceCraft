@@ -1,4 +1,5 @@
 import { db } from "../db/client.ts";
+import { describeWeatherForPrompt, isIndoorSportType } from "../weather.ts";
 import {
   ageFromBirthday,
   buildSessions,
@@ -550,7 +551,8 @@ export const WEEK_SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉
 - 起伏场的配速只能与起伏场比，平路场与平路场比，跨地形直接比会得出错误结论。
 - **爬升 0 m 是有意义的结论，不是缺数据**（田径场/操场就是 0），
   此时直接按平路场分析，不要因为"爬升 0"就打折扣或说地形数据不可信。
-- 若标注了**海拔**，按 2.5 s/km 每 1000m 做高原折算后再比较。`;
+- 若标注了**海拔**，按 2.5 s/km 每 1000m 做高原折算后再比较。
+- 若标注了**温湿度/环境气象**，跨天或跨周对比配速与心率漂移时，须考虑高温高湿造成的生理性降速与心率抬升，参考热修正等效配速判断真实体能变化。`;
 
 const WEEKDAY_CN = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
 
@@ -624,16 +626,19 @@ export function buildWeekUserPrompt(ctx: WeekCtx): string {
 
   // ---- 训练块明细 ----
   p.push(`\n## 训练块明细（共 ${blocks.length} 个）`);
-  p.push("| # | 日期 | 角色 | 距离 | 用时 | 配速 | 均心 | 单圈峰值(参考) | 负荷 | 地形 |");
-  p.push("|---|---|---|---|---|---|---|---|---|---|");
+  p.push("| # | 日期 | 角色 | 距离 | 用时 | 配速 | 均心 | 单圈峰值(参考) | 负荷 | 地形 | 温湿度 |");
+  p.push("|---|---|---|---|---|---|---|---|---|---|---|");
   p.push("> ⚠ 「单圈峰值」是分圈里最高的**瞬时**心率，只作参考。");
   p.push("> 判定有没有上阈值看的是「峰值**圈均**心率」，在下面主课表内部结构里给，两者不是一回事，别混用。");
   blocks.forEach((b, i) => {
     const a = b.activity;
     const d = b.detail;
     const rate = climbRate(d?.elevGain, a.distanceKm);
+    const wCell = !isIndoorSportType(a.sportType) && a.tempC != null
+      ? `${a.tempC.toFixed(0)}°C${a.humidityPct != null ? `/${a.humidityPct}%` : ""}`
+      : "—";
     p.push(
-      `| ${i + 1} | ${md(b.date)} | ${b.role} | ${(a.distanceKm ?? 0).toFixed(2)}km | ${fmtDur(a.durationSec)} | ${fmtPace(a.avgPaceSec)} | ${a.avgHr ?? "—"} | ${peakHrOf(b) ?? "—"} | ${d?.trainingLoad ?? "—"} | ${TERRAIN_LABEL[classifyTerrain(rate)]} |`,
+      `| ${i + 1} | ${md(b.date)} | ${b.role} | ${(a.distanceKm ?? 0).toFixed(2)}km | ${fmtDur(a.durationSec)} | ${fmtPace(a.avgPaceSec)} | ${a.avgHr ?? "—"} | ${peakHrOf(b) ?? "—"} | ${d?.trainingLoad ?? "—"} | ${TERRAIN_LABEL[classifyTerrain(rate)]} | ${wCell} |`,
     );
   });
 
@@ -647,6 +652,16 @@ export function buildWeekUserPrompt(ctx: WeekCtx): string {
   p.push(`\n## 主课表内部结构（仅 ${mainBlocks.length} 个主课表块，次课表不展开）`);
   for (const [i, b] of mainBlocks.entries()) {
     p.push(`\n### 主课表 ${i + 1}：${md(b.date)} ${b.activity.distanceKm ?? 0}km（${b.role}）`);
+    if (!isIndoorSportType(b.activity.sportType)) {
+      const wDesc = describeWeatherForPrompt(
+        b.activity.tempC,
+        b.activity.humidityPct,
+        b.activity.dewPointC,
+        b.activity.windSpeedKmh,
+        b.activity.avgPaceSec,
+      );
+      if (wDesc) p.push(`- **环境气象**：${wDesc}`);
+    }
 
     if (b.role === "主课表·强度" && b.sets) {
       const rest = b.setRestSec != null ? `，组间休息约 ${fmtDur(b.setRestSec)}` : "";
@@ -690,14 +705,17 @@ export function buildWeekUserPrompt(ctx: WeekCtx): string {
       `> 历史块**统一按本周的阈值线 ${Math.round(thresholdLine)} bpm 判定**，没有回算各周当时的阈值 —— 口径必须一致，` +
       `否则你拿到的两组数字不可直接相减。注意阈值线本身会随体能漂移，跨周解读时留出余量。`,
     );
-    p.push("| 周起始 | 日期 | 角色 | 距离 | 配速 | 均心 | 单圈峰值(参考) | 负荷 | 爬升 | 爬升率 |");
-    p.push("|---|---|---|---|---|---|---|---|---|---|");
+    p.push("| 周起始 | 日期 | 角色 | 距离 | 配速 | 均心 | 单圈峰值(参考) | 负荷 | 爬升 | 爬升率 | 温湿度 |");
+    p.push("|---|---|---|---|---|---|---|---|---|---|---|");
     for (const h of histMainBlocks) {
       const b = h.block;
       const a = b.activity;
       const gain = b.detail?.elevGain ?? 0;
+      const wCell = !isIndoorSportType(a.sportType) && a.tempC != null
+        ? `${a.tempC.toFixed(0)}°C${a.humidityPct != null ? `/${a.humidityPct}%` : ""}`
+        : "—";
       p.push(
-        `| ${md(h.weekStart)} | ${md(b.date)} | ${b.role} | ${(a.distanceKm ?? 0).toFixed(2)}km | ${fmtPace(a.avgPaceSec)} | ${a.avgHr ?? "—"} | ${peakHrOf(b)} | ${b.detail?.trainingLoad ?? "—"} | ${Math.round(gain)}m | ${climbRate(gain, a.distanceKm).toFixed(1)} |`,
+        `| ${md(h.weekStart)} | ${md(b.date)} | ${b.role} | ${(a.distanceKm ?? 0).toFixed(2)}km | ${fmtPace(a.avgPaceSec)} | ${a.avgHr ?? "—"} | ${peakHrOf(b)} | ${b.detail?.trainingLoad ?? "—"} | ${Math.round(gain)}m | ${climbRate(gain, a.distanceKm).toFixed(1)} | ${wCell} |`,
       );
     }
     p.push(

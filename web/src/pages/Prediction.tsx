@@ -323,18 +323,28 @@ export default function Prediction() {
         </div>
       )}
       <div className="card" style={{ marginBottom: 14 }}>
-        <h3 className="card-title">{isZh ? "爬升与地形" : "Elevation & Terrain"}</h3>
+        <h3 className="card-title">{isZh ? "爬升、地形与温湿度修正" : "Elevation, Terrain & Weather Adjustment"}</h3>
         <p className="card-sub">
           {isZh ? (
             <>
-              阈值配速和上方所有预测用的都是<strong>平路等效配速</strong>：先用你历史数据拟合出的爬升代价
+              阈值配速和上方所有预测用的都是<strong>平路 + 气候等效配速</strong>：先用你历史数据拟合出的爬升代价
               （每 1 m/km 爬升多耗 <strong>{d.climb.model.costSecPerRate.toFixed(2)} s/km</strong>，
               {d.climb.model.samples} 段样本、R²={d.climb.model.r2.toFixed(2)}）
               把爬升路段的配速折算回平路，再做回归。所以起伏路段配速慢不会被误判成体能退步。
+              {(d as any).heatAdjustment?.enabled && (
+                <>
+                  {" "}同时，模型已对 <strong>{(d as any).heatAdjustment.adjustedActivities}</strong> 场湿热/低温室外训练做了保守的热应激折算（平均修正 <strong>{(d as any).heatAdjustment.avgAppliedPenaltyPct}%</strong>），避免高温高湿压低真实能力评估。
+                </>
+              )}
             </>
           ) : (
             <>
-              Predictions and threshold paces are converted to <strong>grade-adjusted pace (GAP)</strong>: using your historical climbing cost (extra <strong>{d.climb.model.costSecPerRate.toFixed(2)} s/km</strong> per 1 m/km climb, {d.climb.model.samples} segments, R²={d.climb.model.r2.toFixed(2)}) before performing regressions.
+              Predictions and threshold paces use <strong>grade &amp; weather-adjusted pace</strong>: climbing cost (extra <strong>{d.climb.model.costSecPerRate.toFixed(2)} s/km</strong> per 1 m/km climb, {d.climb.model.samples} segments, R²={d.climb.model.r2.toFixed(2)}) is normalized before regression.
+              {(d as any).heatAdjustment?.enabled && (
+                <>
+                  {" "}Conservative heat adjustment was also applied to <strong>{(d as any).heatAdjustment.adjustedActivities}</strong> hot/cold outdoor runs (avg <strong>{(d as any).heatAdjustment.avgAppliedPenaltyPct}%</strong>).
+                </>
+              )}
             </>
           )}
         </p>
