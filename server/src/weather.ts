@@ -575,7 +575,7 @@ export function describeWeatherForPrompt(
   if (heat) {
     parts.push(`体感分级：${heat.labelZh}`);
     if (heat.penaltyPct > 0 && heat.adjustedPaceSec != null) {
-      parts.push(`热修正等效配速约 ${fmtPaceMinSec(heat.adjustedPaceSec)}/km（湿热/严寒衰减约 ${heat.penaltyPct}% / ${heat.penaltySecPerKm}s/km）`);
+      parts.push(`折算回凉爽标准天气的等效配速约 ${fmtPaceMinSec(heat.adjustedPaceSec)}/km（湿热/严寒拖慢约 ${heat.penaltyPct}% / ${heat.penaltySecPerKm}s/km）`);
     }
   }
   return parts.join("｜");
