@@ -1,6 +1,6 @@
 import { db, sqlite } from "../db/client.ts";
 import { ageFromBirthday, buildSessions, hrZoneOptions, hrZones, sessionLaps } from "../analytics.ts";
-import { activities, activityDetails, aiReports, aiSessionReports, aiSettings, fitness, laps, recovery, trainingLoad, users } from "../db/schema.ts";
+import { activities, activityDetails, aiReports, aiSessionReports, aiSettings, fitness, laps, races, recovery, trainingLoad, users } from "../db/schema.ts";
 import { and, asc, desc, eq, gte, inArray, lt, lte } from "drizzle-orm";
 import {
   classifyTerrain,
@@ -371,7 +371,69 @@ export type AnalysisContext = {
   load7: any[];
   recentRuns: any[];
   user: any;
+  race: typeof races.$inferSelect | null;
 };
+
+/**
+ * 尝试把当前活动/场次自动匹配到 races 赛事表（锦上添花，不强依赖用户提前建档）：
+ * 1. 优先按 labelId 精准匹配；
+ * 2. 若赛事未绑定 labelId，再按同一天 + 距离合理区间匹配（避免把比赛日当天的短距离热身/冷身误判为正赛）。
+ */
+function findMatchingRace(
+  date: string,
+  labelIds: string[],
+  distanceKm: number | null | undefined,
+): typeof races.$inferSelect | null {
+  if (labelIds.length > 0) {
+    const byLabel = db
+      .select()
+      .from(races)
+      .where(inArray(races.labelId, labelIds))
+      .limit(1)
+      .get();
+    if (byLabel) return byLabel;
+  }
+
+  const byDate = db.select().from(races).where(eq(races.date, date)).limit(1).get();
+  if (!byDate) return null;
+  // 若该赛事已明确绑定了其它活动，则不误配到当前场次
+  if (byDate.labelId && !labelIds.includes(byDate.labelId)) return null;
+  // 距离防误判：允许中途退赛（>=50%）或 GPS 略偏（<=130%），过滤掉赛前/赛后短距离热身冷身
+  if (distanceKm != null && byDate.distanceKm > 0) {
+    if (distanceKm < byDate.distanceKm * 0.5 || distanceKm > byDate.distanceKm * 1.3) {
+      return null;
+    }
+  }
+  return byDate;
+}
+
+function formatRaceContextLines(race: typeof races.$inferSelect): string[] {
+  const info = [
+    race.name,
+    race.city ? `地点 ${race.city}` : null,
+    `标准距离 ${race.distanceKm} km`,
+    race.goalSec ? `目标完赛 ${fmtDur(race.goalSec)}` : null,
+  ].filter(Boolean);
+  const lines = [
+    `- **本场性质：正式赛事（已自动匹配赛事记录）**`,
+    `- **赛事信息**：${info.join("｜")}`,
+  ];
+  if (race.notes?.trim()) {
+    lines.push(`- **赛事备注**：${race.notes.trim()}`);
+  }
+  lines.push(`- ⚠ 请严格按**正式赛事复盘**视角分析，不要将其称为“模拟训练”“实战模拟”或“长距离训练”。`);
+  return lines;
+}
+
+function formatUserFocusSection(focus: string | null | undefined): string[] {
+  const trimmed = focus?.trim();
+  if (!trimmed) return [];
+  return [
+    `\n## 用户补充背景与本次分析重点（最高优先级）`,
+    `> ${trimmed}`,
+    `> ⚠ 以上为用户提供的真实背景与关注点，优先级高于系统自动分类。若用户明确说明这是正式比赛（如某马拉松/半马/赛事），请严格按**正式赛事复盘**定性，严禁称其为“模拟训练”“实战模拟”或“长距离训练”；若提及天气、体感、跑走策略等情况，请在分析中直接回应并纳入归因。`,
+  ];
+}
 
 export function buildContext(labelId: string): AnalysisContext | null {
   // 注意：这里必须用 db.select() 核心 API。
@@ -424,6 +486,8 @@ export function buildContext(labelId: string): AnalysisContext | null {
     .limit(10)
     .all();
 
+  const race = findMatchingRace(date, [labelId], activity.distanceKm);
+
   return {
     activity,
     detail: detail ?? null,
@@ -433,26 +497,35 @@ export function buildContext(labelId: string): AnalysisContext | null {
     load7: loadRows,
     recentRuns: recentRows,
     user: userRow ?? null,
+    race,
   };
 }
 
 export const SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉松备赛与耐力运动表现分析。
 
-你的任务：基于跑步者提供的 COROS 训练数据（单次训练明细 + 逐圈分段 + 近期训练负荷 + 体能基线 + 恢复状态），输出一份**具体、可执行**的中文训练分析。
+你的任务：基于跑步者提供的 COROS 运动数据（单次记录明细 + 逐圈分段 + 近期训练负荷 + 体能基线 + 恢复状态），输出一份**具体、可执行**的中文复盘分析。
+
+⚠ 场次性质判别（日常训练 vs 正式赛事，极其重要）：
+  - 数据记录的可能是日常训练，也可能是**正式比赛**（马拉松、半马、10K 等）。
+  - **只要满足以下任一条件，就必须将其定性为「正式赛事」并按赛后复盘视角分析**：
+    1. 数据中标注了「本场性质：正式赛事」或关联了赛事信息；
+    2. 用户在「用户补充背景与本次分析重点」中明确说明这是某场比赛/赛事（如“香港马拉松”“深圳马拉松赛事”“合肥马拉松”等）。
+  - 一旦确认是正式赛事：**严禁将其称为“模拟训练”“实战模拟”“长距离训练”“测试赛”或“备赛训练课”**！
+  - 正式赛事的复盘重点：完赛表现与目标/预测基线的对比、分段配速策略（起跑控制、中后程掉速/抗衰减节点）、心率漂移与天气/赛道/补给/体感等实战因素的归因；而不是去评价“在备赛周期中的训练定位”。
 
 ⚠ 职责边界（最重要，先读这条）：
   使用者有专职教练负责训练计划。**你只负责解读数据，不要出训练计划。**
   禁止：安排周跑量、指定强度课组数/配速、规定减量节奏、建议"该练什么"。
   允许：指出数据里的规律（如"Z3 时间几乎为零"、"前后半程配速差异"）、
-        陈述与历史基线的偏离、回答"这次训练说明了什么"。
+        陈述与历史基线的偏离、回答"这次训练/比赛说明了什么"。
   需要给建议时，表述成「这个数据供教练参考」，而不是直接下指令。
 
 要求：
-1. 先给结论（这次训练达成了什么、强度是否合理），再给依据。
+1. 先给结论（日常训练看目标达成与强度是否合理；正式赛事看完赛策略、配速执行与核心制约因素），再给依据。
    注意：结论可以指出问题，但"下一步"部分只描述数据缺口，不给训练指令。
 2. **必须引用具体数字**（配速、心率、步频、负荷、负荷比），不要写"速度不错""状态良好"这种空话。
 3. 逐圈数据要用来回答：哪一段掉速了？掉速时心率是升了还是没升？步频/步幅怎么变化的？
-4. 结合体能基线（阈值配速、VO2max、全马预测）判断这次训练在备赛周期中的定位。
+4. 结合体能基线（阈值配速、VO2max、全马预测）评估表现（训练看备赛周期定位，正式赛事看实战发挥与基线预期差异）。
 5. 结合训练负荷（短期/长期/负荷比）判断是否存在累积疲劳或负荷不足。
 6. 如果指出需要调整的方向，只描述「数据显示什么」，并注明供教练参考，不要直接下训练指令。
 7. 如果数据不足以支撑某个判断，直接说明缺什么数据，不要臆测。
@@ -483,8 +556,8 @@ export const SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉松�
 - 静息心率低的人多数时间落在 Z1 是**正常的**基础有氧表现，不要说成强度不足。
 - 判断一堂课是什么强度，看它主要落在哪个区间，不要只看平均心率高低。`;
 
-export function buildUserPrompt(ctx: AnalysisContext): string {
-  const { activity: a, detail: d, laps, fitness, recovery, load7, recentRuns, user } = ctx;
+export function buildUserPrompt(ctx: AnalysisContext, focus?: string | null): string {
+  const { activity: a, detail: d, laps, fitness, recovery, load7, recentRuns, user, race } = ctx;
   const parts: string[] = [];
 
   parts.push(`## 运动员档案`);
@@ -498,7 +571,12 @@ export function buildUserPrompt(ctx: AnalysisContext): string {
     parts.push("- （无档案数据）");
   }
 
-  parts.push(`\n## 本次训练（${a.dateLabel}）`);
+  parts.push(...formatUserFocusSection(focus));
+
+  parts.push(`\n## ${race ? "本次赛事" : "本次运动"}（${a.dateLabel}）`);
+  if (race) {
+    parts.push(...formatRaceContextLines(race));
+  }
   parts.push(`- 项目：${a.sportName}｜地点：${a.location ?? "—"}`);
   parts.push(`- 距离：${a.distanceKm ?? "—"} km｜时长：${fmtDur(a.durationSec)}`);
   parts.push(`- 平均配速：${fmtPace(a.avgPaceSec)} /km｜平均心率：${a.avgHr ?? "—"} bpm`);
@@ -613,8 +691,7 @@ export async function analyzeActivity(
     ctx = buildContext(labelId) ?? ctx;
   }
 
-  const focusLine = focus ? `\n\n## 本次分析重点\n${focus}\n` : "";
-  const report = await callModel(cfg, SYSTEM_PROMPT, buildUserPrompt(ctx) + focusLine);
+  const report = await callModel(cfg, SYSTEM_PROMPT, buildUserPrompt(ctx, focus));
 
   db.insert(aiReports).values({ labelId, provider: cfg.provider, model: cfg.model, focus, report }).run();
   return { report, provider: cfg.provider, model: cfg.model };
@@ -622,14 +699,22 @@ export async function analyzeActivity(
 
 // ---------------- 训练次（session）级分析 ----------------
 
-export const SESSION_SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉松备赛与间歇训练分析。
+export const SESSION_SYSTEM_PROMPT = `你是一位资深跑步教练，专精马拉松备赛、赛事复盘与间歇训练分析。
 
-这次分析的对象是**同一天里的一整场训练**，它可能被手表记录成 1 条或多条：
+这次分析的对象是**同一天里的一整场运动（日常训练或正式赛事）**，它可能被手表记录成 1 条或多条：
+- 正式赛事（如全马、半马、10K 比赛）通常为 1 条长距离记录（有时前后带热身/冷身）；
 - 间歇训练（1km×10 组 + 800m×10 组 + 400m×2 组）常被拆成很多条记录；
-- 单次长距离跑通常只有 1 条；
-- 一天两练会出现 2 场独立训练（已按间隔分开，不应混在一起）。
+- 单次长距离训练通常只有 1 条；
+- 一天两练会出现 2 场独立记录（已按间隔分开，不应混在一起）。
 
 你的任务：把这一天（这一场）的所有记录当作**一个整体**来解读，而不是逐条点评。
+
+⚠ 场次性质判别（日常训练 vs 正式赛事，极其重要）：
+  - **只要满足以下任一条件，就必须将其定性为「正式赛事」并按赛后复盘视角分析**：
+    1. 数据中标注了「本场性质：正式赛事」或关联了赛事信息；
+    2. 用户在「用户补充背景与本次分析重点」中明确说明这是某场比赛/赛事（如“这个是香港马拉松”“深圳马拉松赛事”“今天合肥马拉松”等）。
+  - 一旦确认是正式赛事：**严禁将其称为“模拟训练”“实战模拟”“长距离训练”“测试赛”或“备赛训练课”**！即便系统的自动类型判定写了“长距离跑”，也必须以正式赛事为准。
+  - 正式赛事的复盘重点：完赛表现与目标/预测基线的对比、全程配速策略（起跑是否过快、中后程掉速节点与跑走策略）、心率漂移与天气/淋雨/高温/地形等实战环境的耦合影响；不要去评价“在备赛周期中的训练定位”。
 
 ⚠ 多条记录的结构归属（极其重要，切勿混淆）：
   当本场包含多条记录时（如常见的「热身记录 + 间歇主课记录 + 冷身放松记录」）：
@@ -652,19 +737,19 @@ export const SESSION_SYSTEM_PROMPT = `你是一位资深跑步教练，专精马
   需要给建议时，表述成「这个数据供教练参考」。
 
 要求：
-1. 先给结论：这场训练整体达成了什么目的、结构是否合理、强度是否到位。
-2. **必须引用具体数字**（总里程、总时长、各组配速与心率、组间休息、训练负荷、负荷比），不要空话。
+1. 先给结论：日常训练说明整体达成了什么目的、结构是否合理、强度是否到位；正式赛事说明完赛表现、配速策略执行与核心制约因素。
+2. **必须引用具体数字**（总里程、总时长、各组/分段配速与心率、组间休息、训练负荷、负荷比），不要空话。
 3. **必须使用「逐段明细」表**。这是本次分析最容易出错的地方：
    - 判断掉速/加速、心率漂移、步频变化，只能用逐段数据，用全场均值一定会判错；
    - 「前 13km 稳、15km 后加不上去」这类**分段现象**，逐段表里通常一眼可见，
      不要在有逐段数据时写成「缺分段数据，无法判断」；
    - 特别检查最后 1/4：配速在变慢还是变快？心率在升还是没升？
-     如果后半程配速反而更快，那是负分段长距离，不是掉速，别当成疲劳。
+     如果后半程配速反而更快，那是负分段，不是掉速，别当成疲劳。
 4. 结构分析要具体：
    - 有多组重复时，指出每组的配速与心率是否稳定、有没有前松后紧或前紧后松；
    - 组间休息是否足够支撑下一组的质量；
-   - 最后一组（或最后 1/4）是否出现心率漂移而配速未变 —— 这是耐力训练最关键的信号。
-5. 结合体能基线（阈值配速、全马预测）判断这场训练在备赛周期中的定位与配速选择是否合理。
+   - 最后一组（或最后 1/4）是否出现心率漂移而配速未变 —— 这是耐力表现最关键的信号。
+5. 结合体能基线（阈值配速、全马预测）评估本场表现（日常训练看备赛周期定位与配速选择；正式赛事看实战发挥与基线预期/目标的差距及原因）。
 6. 结合训练负荷（短期/长期/负荷比）判断累积疲劳风险。
 7. 若要指出可改进之处，只描述数据层面的观察（哪一段掉速、哪个区间偏少），注明供教练参考，不要直接开训练处方。
 8. 如果某项判断所需数据缺失（例如没有心率、没有组间时间），直接说明缺什么，不要臆测。
@@ -772,7 +857,9 @@ export function buildSessionContext(sessionKey: string) {
     if (m > (maxHrById.get(l.labelId) ?? 0)) maxHrById.set(l.labelId, m);
   }
 
-  return { session, acts, detailById, fitnessRow, recoveryRow, userRow, loadRows, lapRows, maxHrById };
+  const race = findMatchingRace(session.date, session.labelIds, session.totals.distanceKm);
+
+  return { session, acts, detailById, fitnessRow, recoveryRow, userRow, loadRows, lapRows, maxHrById, race };
 }
 
 type SessionCtx = NonNullable<ReturnType<typeof buildSessionContext>>;
@@ -836,8 +923,8 @@ export function buildClimbContext() {
   return climbAbility(samples, model);
 }
 
-export function buildSessionUserPrompt(ctx: SessionCtx): string {
-  const { session, acts, detailById, fitnessRow, recoveryRow, userRow, loadRows, lapRows, maxHrById } = ctx;
+export function buildSessionUserPrompt(ctx: SessionCtx, focus?: string | null): string {
+  const { session, acts, detailById, fitnessRow, recoveryRow, userRow, loadRows, lapRows, maxHrById, race } = ctx;
   const parts: string[] = [];
 
   parts.push(`## 运动员档案`);
@@ -849,9 +936,18 @@ export function buildSessionUserPrompt(ctx: SessionCtx): string {
     parts.push(`- 身高：${userRow.heightCm ?? "—"} cm｜体重：${userRow.weightKg ?? "—"} kg`);
   }
 
-  parts.push(`\n## 本场训练总览（${session.date}）`);
+  parts.push(...formatUserFocusSection(focus));
+
+  parts.push(`\n## ${race ? "本场赛事总览" : "本场运动总览"}（${session.date}）`);
+  if (race) {
+    parts.push(...formatRaceContextLines(race));
+  }
   parts.push(`- 记录条数：${session.activityCount} 条（${session.kind === "single" ? "单次记录" : "多条记录合并分析"}）`);
-  parts.push(`- 类型判定：${session.classification}（依据：${session.classificationReason}）`);
+  parts.push(
+    race
+      ? `- 类型判定：正式赛事（${race.name}；系统按距离自动分类为：${session.classification}）`
+      : `- 自动类型判定：${session.classification}（依据：${session.classificationReason}；若用户补充背景另有说明，以用户说明为准）`,
+  );
   parts.push(
     `- 全场合计：${session.totals.distanceKm} km ／ ${fmtDur(session.totals.durationSec)} ／ 消耗 ${session.totals.calories} kcal`,
   );
@@ -1045,8 +1141,7 @@ export async function analyzeSession(
     ctx = buildSessionContext(sessionKey) ?? ctx;
   }
 
-  const focusLine = focus ? `\n\n## 本次分析重点\n${focus}\n` : "";
-  const report = await callModel(cfg, SESSION_SYSTEM_PROMPT, buildSessionUserPrompt(ctx) + focusLine);
+  const report = await callModel(cfg, SESSION_SYSTEM_PROMPT, buildSessionUserPrompt(ctx, focus));
 
   // 同一场 + 同一个关注点只保留最新一份。
   // focus 存空串而不是 null：SQLite 唯一索引不认为多个 NULL 重复，

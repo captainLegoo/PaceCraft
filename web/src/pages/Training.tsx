@@ -826,8 +826,21 @@ function TablePagination({
   unitLabel?: string;
   isZh?: boolean;
 }) {
+  const [jumpInput, setJumpInput] = useState("");
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   if (totalPages <= 1) return null;
+
+  const handleJump = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsed = parseInt(jumpInput.trim(), 10);
+    if (!Number.isFinite(parsed)) {
+      setJumpInput("");
+      return;
+    }
+    const target = Math.min(totalPages, Math.max(1, parsed));
+    onPageChange(target);
+    setJumpInput("");
+  };
 
   return (
     <div
@@ -851,7 +864,7 @@ function TablePagination({
           <>Total <strong>{total}</strong> {unitLabel} · Page <strong>{page}</strong> of {totalPages}</>
         )}
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
         <button
           type="button"
           onClick={() => onPageChange(Math.max(1, page - 1))}
@@ -915,6 +928,52 @@ function TablePagination({
         >
           {isZh ? "下一页" : "Next"}
         </button>
+
+        <form
+          onSubmit={handleJump}
+          style={{ display: "inline-flex", alignItems: "center", gap: 5, marginLeft: 6 }}
+        >
+          <span style={{ fontSize: 11.5, color: "var(--text-dim)" }}>
+            {isZh ? "跳至" : "Go to"}
+          </span>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={jumpInput}
+            onChange={(e) => setJumpInput(e.target.value.replace(/[^\d]/g, ""))}
+            placeholder={String(page)}
+            aria-label={isZh ? "输入页码" : "Page number"}
+            style={{
+              width: 44,
+              height: 26,
+              padding: "0 6px",
+              textAlign: "center",
+              background: "var(--surface-2)",
+              border: "1px solid var(--border)",
+              borderRadius: 6,
+              color: "var(--text)",
+              fontSize: 11.5,
+              outline: "none",
+            }}
+          />
+          {isZh && <span style={{ fontSize: 11.5, color: "var(--text-dim)" }}>页</span>}
+          <button
+            type="submit"
+            disabled={!jumpInput}
+            style={{
+              background: "var(--surface-2)",
+              border: "1px solid var(--border)",
+              color: !jumpInput ? "var(--text-faint)" : "var(--text)",
+              borderRadius: 6,
+              height: 26,
+              padding: "0 8px",
+              cursor: !jumpInput ? "not-allowed" : "pointer",
+              fontSize: 11.5,
+            }}
+          >
+            {isZh ? "跳转" : "Go"}
+          </button>
+        </form>
       </div>
     </div>
   );
